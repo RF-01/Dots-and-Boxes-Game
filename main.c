@@ -3,7 +3,9 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
-#include <pthread.h>
+#ifdef _WIN32
+#define _CRT_SECURE_NO_WARNINGS
+#endif
 
 #define ROWS      4
 #define COLS      5
@@ -59,15 +61,12 @@ int  simulate_chain(int hor[ROWS+1][COLS],
                     int ver[ROWS][COLS+1],
                     char boxes[ROWS][COLS],
                     char bot);
-void *worker_medium(void *arg);
 int  medium_bot(int hor[ROWS+1][COLS],
                 int ver[ROWS][COLS+1],
                 char boxes[ROWS][COLS],
                 char bot);
 // ─────────────────────────────────────────────────────────────────────────────
-// Globals for medium_bot threading
-static pthread_mutex_t best_mutex = PTHREAD_MUTEX_INITIALIZER;
-static int bestChain, bestRow, bestCol, bestIsHorizontal;
+// Medium bot runs sequentially on this build (no pthreads).
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Count boxes owned by `player`
@@ -278,84 +277,62 @@ int simulate_chain(int hor[ROWS+1][COLS],
     return found ? maxChain : 0;
 }
 
-typedef struct {
-    int row,col,isHorizontal;
-    int hor[ROWS+1][COLS], ver[ROWS][COLS+1];
-    char boxes[ROWS][COLS];
-    char bot;
-} ThreadArgs;
-
-void *worker_medium(void *arg) {
-    ThreadArgs *a = arg;
-    int h2[ROWS+1][COLS], v2[ROWS][COLS+1];
-    char b2[ROWS][COLS];
-    copy_state(a->hor, a->ver, a->boxes, h2, v2, b2);
-    int old = countBoxes(a->bot,b2);
-    if(a->isHorizontal) h2[a->row][a->col]=1;
-    else                v2[a->row][a->col]=1;
-    checkSquare(a->row,a->col,a->bot,h2,v2,b2);
-    int gain=countBoxes(a->bot,b2)-old;
-    int chainGain = gain>0 ? gain + simulate_chain(h2,v2,b2,a->bot) : 0;
-
-    pthread_mutex_lock(&best_mutex);
-      if (chainGain > bestChain) {
-        bestChain        = chainGain;
-        bestRow          = a->row;
-        bestCol          = a->col;
-        bestIsHorizontal = a->isHorizontal;
-      }
-    pthread_mutex_unlock(&best_mutex);
-
-    free(a);
-    return NULL;
-}
-
 int medium_bot(int hor[ROWS+1][COLS],
                int ver[ROWS][COLS+1],
                char boxes[ROWS][COLS],
                char bot) {
-    pthread_t th[(ROWS+1)*COLS + ROWS*(COLS+1)];
-    int tc=0;
-    bestChain=0; bestRow=bestCol=bestIsHorizontal=-1;
+    int bestChain = 0;
+    int bestRow = -1, bestCol = -1, bestIsHorizontal = -1;
 
-    // spawn threads
-    for(int r=0;r<=ROWS;r++){
-      for(int c=0;c<COLS;c++){
-        if(!hor[r][c]){
-          ThreadArgs *a = malloc(sizeof *a);
-          a->row=r; a->col=c; a->isHorizontal=1; a->bot=bot;
-          copy_state(hor,ver,boxes,a->hor,a->ver,a->boxes);
-          pthread_create(&th[tc++],NULL,worker_medium,a);
+    // Evaluate all possible horizontal moves
+    for (int r = 0; r <= ROWS; r++) {
+      for (int c = 0; c < COLS; c++) {
+        if (!hor[r][c]) {
+          int h2[ROWS+1][COLS], v2[ROWS][COLS+1]; char b2[ROWS][COLS];
+          copy_state(hor,ver,boxes,h2,v2,b2);
+          int old = countBoxes(bot,b2);
+          h2[r][c] = 1;
+          checkSquare(r,c,bot,h2,v2,b2);
+          int gain = countBoxes(bot,b2) - old;
+          int chainGain = (gain>0) ? gain + simulate_chain(h2,v2,b2,bot) : 0;
+          if (chainGain > bestChain) {
+            bestChain = chainGain;
+            bestRow = r; bestCol = c; bestIsHorizontal = 1;
+          }
         }
       }
     }
-    for(int r=0;r<ROWS;r++){
-      for(int c=0;c<=COLS;c++){
-        if(!ver[r][c]){
-          ThreadArgs *a = malloc(sizeof *a);
-          a->row=r; a->col=c; a->isHorizontal=0; a->bot=bot;
-          copy_state(hor,ver,boxes,a->hor,a->ver,a->boxes);
-          pthread_create(&th[tc++],NULL,worker_medium,a);
+    // Evaluate all possible vertical moves
+    for (int r = 0; r < ROWS; r++) {
+      for (int c = 0; c <= COLS; c++) {
+        if (!ver[r][c]) {
+          int h2[ROWS+1][COLS], v2[ROWS][COLS+1]; char b2[ROWS][COLS];
+          copy_state(hor,ver,boxes,h2,v2,b2);
+          int old = countBoxes(bot,b2);
+          v2[r][c] = 1;
+          checkSquare(r,c,bot,h2,v2,b2);
+          int gain = countBoxes(bot,b2) - old;
+          int chainGain = (gain>0) ? gain + simulate_chain(h2,v2,b2,bot) : 0;
+          if (chainGain > bestChain) {
+            bestChain = chainGain;
+            bestRow = r; bestCol = c; bestIsHorizontal = 0;
+          }
         }
       }
     }
-    // join
-    for(int i=0;i<tc;i++) pthread_join(th[i],NULL);
 
-    // apply bestChain move if found
-    if(bestChain>0){
-      int old=countBoxes(bot,boxes);
-      if(bestIsHorizontal){
-        hor[bestRow][bestCol]=1;
-        printf("Medium Bot H at (%d,%d)\n",bestRow,bestCol);
+    if (bestChain > 0) {
+      int old = countBoxes(bot,boxes);
+      if (bestIsHorizontal) {
+        hor[bestRow][bestCol] = 1;
+        printf("Medium Bot H at (%d,%d)\n", bestRow, bestCol);
       } else {
-        ver[bestRow][bestCol]=1;
-        printf("Medium Bot V at (%d,%d)\n",bestRow,bestCol);
+        ver[bestRow][bestCol] = 1;
+        printf("Medium Bot V at (%d,%d)\n", bestRow, bestCol);
       }
       checkSquare(bestRow,bestCol,bot,hor,ver,boxes);
-      return countBoxes(bot,boxes)-old;
+      return countBoxes(bot,boxes) - old;
     }
-    // fallback
     return easy_bot(hor,ver,boxes,bot);
 }
 // ─────────────────────────────────────────────────────────────────────────────
@@ -381,7 +358,11 @@ int main() {
 
   // If Hard‑Bot mode, hand off to external program and exit
   if (mode == 4) {
+#ifdef _WIN32
+      system(".\\Hard_Bot.exe");
+#else
       system("./Hard_Bot");
+#endif
       return 0;
   }
 
